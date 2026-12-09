@@ -2,9 +2,14 @@ name: VPN Gate Node Check
 
 on:
   workflow_dispatch:
+  # 2026-12-09 修复：原先只有 workflow_dispatch，导致 nodes.txt 从 2026-10-12 起
+  # 再也没有更新过（节点全失效）。VPN Gate 的 SSTP 节点 30 分钟换一批，必须定时抓。
+  schedule:
+    - cron: '*/30 * * * *'
 
 permissions:
-  contents: read
+  # 需要 write：keep-alive 步骤要往仓库提交 status.json
+  contents: write
   pages: write
   id-token: write
 
@@ -66,6 +71,23 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      # GitHub 对公开仓库的 schedule：连续 60 天没有任何提交会自动停用定时任务。
+      # 本仓库的产物 public/ 是 gitignore 的，不会产生提交，所以这里每天写一个
+      # status.json 保活，否则定时任务又会被静默关掉（2026-10-12 那次就是这么死的）。
+      - name: Keep-alive (每天一次提交，防止 schedule 被自动停用)
+        run: |
+          TODAY=$(date -u +%Y-%m-%d)
+          if [ -f status.json ] && [ "$(cat status.json)" = "$TODAY" ]; then
+            echo "今天已提交过，跳过"
+            exit 0
+          fi
+          echo "$TODAY" > status.json
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add status.json
+          git commit -m "chore: keep-alive $TODAY"
+          git push
 
       - name: Show site URL
         run: 'echo "site: https://amorhere.github.io/gate/ (deploy outcome: ${{ steps.deployment.outcome }})"'
