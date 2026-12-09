@@ -97,6 +97,16 @@ OPTIMAL_API = os.environ.get("OPTIMAL_API", "https://cf.090227.xyz/ct?ips=6&port
 
 NODES_URL = os.environ.get("NODES_URL", "https://amorhere.github.io/gate/nodes.txt")
 
+# 按国家拆分的子集文件（2026-12-09 用户要求）
+#   日本 → 流媒体 / 网页浏览；美国 → 全部 AI（Gemini / Claude / ChatGPT）
+# 格式与 nodes.txt 完全一致（入口#名字$sstp://vpn:vpn@出口:端口），
+# 所以可以直接填进 edgetunnel 后台的「自定义优选IP」框（支持多行多个 URL）。
+# 排序：住宅优先，其次机房；同档内按延迟升序。不丢节点（"尽量多"）。
+BEST_COUNTRY_FILES = {
+    "best-us.txt": ("US", "美国"),
+    "best-jp.txt": ("JP", "日本"),
+}
+
 # ---------------------------------------------------------------------------
 # 日志
 # ---------------------------------------------------------------------------
@@ -440,6 +450,44 @@ def build_nodes_text(data, edge_hosts):
             lines.append(f"{entry}#{zh}-机房-{i:02d}$sstp://vpn:vpn@{n['host']}:{n['port']}")
     return "\n".join(lines) + "\n"
 
+def build_country_text(data, edge_hosts, code, zh):
+    """
+    只生成某个国家的节点行（格式同 nodes.txt）。
+    住宅优先、机房其次，同档按延迟升序；一条都不丢（用户要求"尽量多"）。
+    该国没有可用节点时返回空字符串（文件存在但为空，不会污染订阅）。
+    """
+    grp = None
+    for _cname, g in data["countries"].items():
+        if str(g.get("code") or "").upper() == code:
+            grp = g
+            break
+    if not grp:
+        return ""
+
+    nodes = sorted(
+        grp["nodes"],
+        key=lambda n: (
+            0 if n.get("residential") == "residential" else 1,
+            n.get("latency_ms") is None,
+            n.get("latency_ms") or 0,
+            n.get("host") or "",
+        ),
+    )
+    res_nodes = [n for n in nodes if n.get("residential") == "residential"]
+    dc_nodes = [n for n in nodes if n.get("residential") != "residential"]
+
+    lines = []
+    idx = 0
+    for i, n in enumerate(res_nodes, 1):
+        entry = edge_hosts[idx % len(edge_hosts)]
+        idx += 1
+        lines.append(f"{entry}#{zh}-住宅-{i:02d}$sstp://vpn:vpn@{n['host']}:{n['port']}")
+    for i, n in enumerate(dc_nodes, 1):
+        entry = edge_hosts[idx % len(edge_hosts)]
+        idx += 1
+        lines.append(f"{entry}#{zh}-机房-{i:02d}$sstp://vpn:vpn@{n['host']}:{n['port']}")
+    return "\n".join(lines) + ("\n" if lines else "")
+
 def write_outputs(data, edge_hosts):
     os.makedirs(PUBLIC_DIR, exist_ok=True)
     data_path = os.path.join(PUBLIC_DIR, "data.json")
@@ -463,7 +511,14 @@ def write_outputs(data, edge_hosts):
     with open(nodes_path, "w", encoding="utf-8") as f:
         f.write(build_nodes_text(data, edge_hosts))
 
-    return data_path, html_path, nodes_path
+    best_paths = []
+    for fname, (code, zh) in BEST_COUNTRY_FILES.items():
+        p = os.path.join(PUBLIC_DIR, fname)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(build_country_text(data, edge_hosts, code, zh))
+        best_paths.append(p)
+
+    return data_path, html_path, nodes_path, best_paths
 
 # ---------------------------------------------------------------------------
 # main
@@ -511,10 +566,13 @@ def main():
     # 动态拉取 API 并与静态优选域名混合
     edge_hosts = get_combined_edge_hosts()
 
-    data_path, html_path, nodes_path = write_outputs(data, edge_hosts)
+    data_path, html_path, nodes_path, best_paths = write_outputs(data, edge_hosts)
     log("WEBSITE", f"生成 {os.path.relpath(data_path, REPO_DIR)}")
     log("WEBSITE", f"生成 {os.path.relpath(html_path, REPO_DIR)}")
     log("WEBSITE", f"生成 {os.path.relpath(nodes_path, REPO_DIR)}")
+    for p in best_paths:
+        cnt = sum(1 for line in open(p, encoding="utf-8") if line.strip())
+        log("WEBSITE", f"生成 {os.path.relpath(p, REPO_DIR)} ({cnt} 条)")
     log("USAGE", f"自动轮换: 把 {NODES_URL} 填入 edgetunnel 后台「自定义优选IP」框 (一次配置, 之后自动更新)")
     log("WEBSITE", "完成 (GitHub Pages 部署由 workflow 执行)")
 
